@@ -1,0 +1,27 @@
+# Dependencies
+node_modules/
+
+# Frontend & portable build outputs
+dist/
+dist-portable/
+
+# Rust / Tauri build artifacts
+src-tauri/target/
+src-tauri/gen/schemas/
+
+# Logs & local environment
+*.log
+npm-debug.log*
+.env
+.env.*
+!.env.example
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+*.swo

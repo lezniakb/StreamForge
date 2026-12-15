@@ -1,0 +1,43 @@
+[package]
+name = "streamforge"
+version = "1.0.0"
+description = "High-performance Windows 11 web video downloader, browser stream sniffer, and hardware-accelerated FFmpeg encoder"
+authors = ["StreamForge"]
+edition = "2021"
+
+[lib]
+name = "streamforge_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png", "unstable"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-opener = "2"
+window-vibrancy = "0.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+futures-util = "0.3"
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "6"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+url = "2"
+regex = "1"
+which = "7"
+
+[features]
+# Used by production builds to embed the compiled frontend (../dist) inside the executable
+custom-protocol = ["tauri/custom-protocol"]
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = "thin"
+opt-level = 3
+strip = true
