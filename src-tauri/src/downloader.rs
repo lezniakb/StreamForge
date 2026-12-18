@@ -108,6 +108,86 @@ fn is_youtube_url(url: &str) -> bool {
     lower.contains("youtube.com") || lower.contains("youtu.be")
 }
 
+/// Extracts an 11-character YouTube video ID from standard watch, short, shorts, live, or embed URLs.
+fn extract_youtube_video_id(raw_url: &str) -> Option<String> {
+    let parsed = url::Url::parse(raw_url.trim()).ok()?;
+    let host = parsed.host_str()?.to_lowercase();
+
+    if host == "youtu.be" || host.ends_with(".youtu.be") {
+        let seg = parsed.path_segments()?.next()?;
+        if seg.len() == 11 {
+            return Some(seg.to_string());
+        }
+        return None;
+    }
+
+    if host == "youtube.com" || host.ends_with(".youtube.com") {
+        if let Some((_, v)) = parsed.query_pairs().find(|(k, _)| k == "v") {
+            let id = v.trim();
+            if id.len() == 11 {
+                return Some(id.to_string());
+            }
+        }
+        let segs: Vec<&str> = parsed.path_segments()?.collect();
+        if segs.len() >= 2 && matches!(segs[0], "shorts" | "embed" | "live" | "v") {
+            if segs[1].len() == 11 {
+                return Some(segs[1].to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Fetches the creator's original, untranslated YouTube title using the unauthenticated oEmbed endpoint
+/// (immune to browser cookie / Google account language auto-translation).
+async fn fetch_youtube_original_title(raw_url: &str) -> Option<String> {
+    let video_id = extract_youtube_video_id(raw_url)?;
+    let endpoint = format!(
+        "https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v={video_id}&format=json"
+    );
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(4))
+        .user_agent("StreamForge/1.0")
+        .build()
+        .ok()?;
+    let resp = client.get(endpoint).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let val: serde_json::Value = resp.json().await.ok()?;
+    let title = val.get("title")?.as_str()?.trim();
+    if title.is_empty() {
+        None
+    } else {
+        Some(title.to_string())
+    }
+}
+
+/// Sanitizes a title for safe Windows filenames and escapes `%` as `%%` for yt-dlp output templates.
+fn sanitize_title_for_ytdlp_template(title: &str) -> String {
+    let mut cleaned = String::with_capacity(title.len());
+    for ch in title.chars() {
+        if ch.is_control() {
+            continue;
+        }
+        match ch {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => cleaned.push(' '),
+            '%' => cleaned.push_str("%%"),
+            _ => cleaned.push(ch),
+        }
+    }
+    // Collapse consecutive spaces and strip Windows-disallowed trailing dots/spaces
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let trimmed = collapsed.trim_end_matches(|c| c == '.' || c == ' ');
+    let truncated: String = trimmed.chars().take(150).collect();
+    let final_str = truncated.trim_end_matches(|c| c == '.' || c == ' ').to_string();
+    if final_str.is_empty() {
+        "video".to_string()
+    } else {
+        final_str
+    }
+}
+
 fn resolve_effective_format(format_selector: &str, container_ext: &Option<String>) -> String {
     let ext = container_ext
         .as_deref()
@@ -198,11 +278,16 @@ pub async fn analyze_url(
             .map(|a| !a.is_empty())
             .unwrap_or(false);
 
-    let title = val
+    let mut title = val
         .get("title")
         .and_then(|v| v.as_str())
         .unwrap_or("Untitled Video")
         .to_string();
+    if !is_playlist && is_youtube_url(url) {
+        if let Some(orig) = fetch_youtube_original_title(url).await {
+            title = orig;
+        }
+    }
     let uploader = val
         .get("uploader")
         .or_else(|| val.get("channel"))
@@ -606,6 +691,23 @@ async fn run_download_task(app: AppHandle, state: Arc<AppState>, task_id: String
     let filepath_out = tmp_dir.join(format!("sf_file_{}.txt", task_id));
     let effective_fmt = resolve_effective_format(&task.format_selector, &task.container_ext);
 
+    // Resolve the creator's original untranslated title for YouTube videos (unaffected by cookies.txt UI language)
+    let original_yt_title = if is_youtube_url(&task.url) {
+        fetch_youtube_original_title(&task.url).await
+    } else {
+        None
+    };
+
+    if let Some(ref orig_title) = original_yt_title {
+        {
+            let mut q = state.downloads.write().await;
+            if let Some(t) = q.iter_mut().find(|x| x.id == task_id) {
+                t.title = orig_title.clone();
+            }
+        }
+        emit_queue_update(&app, &state).await;
+    }
+
     let mut captured_file: Option<String> = None;
     let mut last_error_line: Option<String> = None;
     let mut final_signal = ControlSignal::Running;
@@ -709,6 +811,13 @@ async fn run_download_task(app: AppHandle, state: Arc<AppState>, task_id: String
 
         if task.embed_metadata {
             args.push("--embed-metadata".to_string());
+            if let Some(ref orig_title) = original_yt_title {
+                let escaped_repl = orig_title.replace('\\', r"\\");
+                args.push("--replace-in-metadata".to_string());
+                args.push("title".to_string());
+                args.push("(?s).*".to_string());
+                args.push(escaped_repl);
+            }
         }
         if task.embed_chapters {
             args.push("--embed-chapters".to_string());
@@ -734,8 +843,12 @@ async fn run_download_task(app: AppHandle, state: Arc<AppState>, task_id: String
 
         apply_auth_args(&mut args, &task.auth, &state);
 
+        let filename_tmpl = match &original_yt_title {
+            Some(orig) => format!("{} [%(id)s].%(ext)s", sanitize_title_for_ytdlp_template(orig)),
+            None => "%(title).160B [%(id)s].%(ext)s".to_string(),
+        };
         let out_tmpl = PathBuf::from(&task.output_dir)
-            .join("%(title).160B [%(id)s].%(ext)s")
+            .join(filename_tmpl)
             .to_string_lossy()
             .to_string();
         args.push("-o".to_string());
@@ -1275,6 +1388,30 @@ mod tests {
         assert_eq!(
             resolve_effective_format("bv*+ba/b", &Some("mp4".into())),
             "bv*+ba/b"
+        );
+    }
+
+    #[test]
+    fn extracts_youtube_video_ids_and_sanitizes_titles() {
+        assert_eq!(
+            extract_youtube_video_id("https://www.youtube.com/watch?v=0e3GPea1Tyg&t=10s").as_deref(),
+            Some("0e3GPea1Tyg")
+        );
+        assert_eq!(
+            extract_youtube_video_id("https://youtu.be/ZRtdQ81jPUQ?si=abc").as_deref(),
+            Some("ZRtdQ81jPUQ")
+        );
+        assert_eq!(
+            extract_youtube_video_id("https://www.youtube.com/shorts/dQw4w9WgXcQ").as_deref(),
+            Some("dQw4w9WgXcQ")
+        );
+        assert_eq!(
+            sanitize_title_for_ytdlp_template("100% Real: What? / Test..."),
+            "100%% Real What Test"
+        );
+        assert_eq!(
+            sanitize_title_for_ytdlp_template("YOASOBI「アイドル」 Official Music Video"),
+            "YOASOBI「アイドル」 Official Music Video"
         );
     }
 }
