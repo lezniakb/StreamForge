@@ -3,6 +3,7 @@ import {
   Copy,
   Download,
   ExternalLink,
+  FolderOpen,
   Globe,
   KeyRound,
   Radar,
@@ -99,7 +100,8 @@ export function BrowserSnifferTab() {
 
   const handleDefaultBrowserChange = async (
     source: AuthConfig["source"],
-    browser?: string
+    browser?: string,
+    cookieFile?: string | null
   ) => {
     if (!settings) return;
     await updateSettings({
@@ -108,9 +110,17 @@ export function BrowserSnifferTab() {
         ...settings.defaultAuth,
         source,
         browser: browser ?? settings.defaultAuth.browser,
+        cookieFile: cookieFile !== undefined ? cookieFile : settings.defaultAuth.cookieFile,
       },
     });
     showToast("Updated default login session source.", "success");
+  };
+
+  const handlePickDefaultCookieFile = async () => {
+    const file = await api.pickFile("Select Netscape cookies.txt", ["txt"]);
+    if (file) {
+      await handleDefaultBrowserChange("cookieFile", undefined, file);
+    }
   };
 
   return (
@@ -274,6 +284,28 @@ export function BrowserSnifferTab() {
                   </select>
                 </div>
               </div>
+
+              {settings.defaultAuth.source === "cookieFile" && (
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    className="sf-input flex-1 text-[12px]"
+                    placeholder="Saved cookies.txt path…"
+                    value={settings.defaultAuth.cookieFile ?? ""}
+                    onChange={(e) =>
+                      handleDefaultBrowserChange("cookieFile", undefined, e.target.value || null)
+                    }
+                  />
+                  <button
+                    type="button"
+                    onClick={handlePickDefaultCookieFile}
+                    className="sf-btn-secondary text-[12px] flex items-center gap-1.5 shrink-0"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5" />
+                    Browse
+                  </button>
+                </div>
+              )}
 
               {browserState.currentUrl && (
                 <div

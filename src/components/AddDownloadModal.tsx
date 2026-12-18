@@ -68,8 +68,16 @@ const SMART_PRESETS = [
 ];
 
 export function AddDownloadModal() {
-  const { addModal, closeAddModal, settings, gpu, browserState, showToast, setActiveTab } =
-    useAppStore();
+  const {
+    addModal,
+    closeAddModal,
+    settings,
+    updateSettings,
+    gpu,
+    browserState,
+    showToast,
+    setActiveTab,
+  } = useAppStore();
 
   const [urlsText, setUrlsText] = useState("");
   const [auth, setAuth] = useState<AuthConfig>(
@@ -126,13 +134,19 @@ export function AddDownloadModal() {
     if (!addModal) return;
     setUrlsText(addModal.initialUrl);
     setOutputDir(settings?.downloadDir ?? "");
-    const nextAuth = addModal.initialAuth ?? settings?.defaultAuth ?? {
-      source: "none",
-      browser: "firefox",
-      browserProfile: null,
-      cookieFile: null,
-      headers: {},
-    };
+    const nextAuth: AuthConfig = addModal.initialAuth
+      ? {
+          ...addModal.initialAuth,
+          cookieFile:
+            addModal.initialAuth.cookieFile ?? settings?.defaultAuth.cookieFile ?? null,
+        }
+      : settings?.defaultAuth ?? {
+          source: "none",
+          browser: "firefox",
+          browserProfile: null,
+          cookieFile: null,
+          headers: {},
+        };
     setAuth(nextAuth);
     setMedia(null);
     setAnalyzeError(null);
@@ -178,9 +192,31 @@ export function AddDownloadModal() {
     if (dir) setOutputDir(dir);
   };
 
+  const persistAuthPreference = async (nextAuth: AuthConfig) => {
+    if (!settings) return;
+    // Always preserve any previously saved cookies.txt path even if user switches source temporarily
+    const rememberedCookie =
+      nextAuth.cookieFile?.trim() || settings.defaultAuth.cookieFile || null;
+    await updateSettings({
+      ...settings,
+      defaultAuth: {
+        ...settings.defaultAuth,
+        source: nextAuth.source,
+        browser: nextAuth.browser,
+        browserProfile: nextAuth.browserProfile,
+        cookieFile: rememberedCookie,
+      },
+    }).catch(() => {});
+  };
+
   const pickCookieFile = async () => {
     const file = await api.pickFile("Select Netscape cookies.txt", ["txt"]);
-    if (file) setAuth({ ...auth, source: "cookieFile", cookieFile: file });
+    if (file) {
+      const nextAuth: AuthConfig = { ...auth, source: "cookieFile", cookieFile: file };
+      setAuth(nextAuth);
+      await persistAuthPreference(nextAuth);
+      showToast("Saved cookies.txt path for future downloads.", "success");
+    }
   };
 
   const resolveFormatSelection = (): { selector: string; label: string } => {
@@ -265,6 +301,10 @@ export function AddDownloadModal() {
       }
 
       await api.addDownloads(requests);
+      // Remember chosen cookies.txt path (and auth preference when using cookies) for future downloads
+      if (auth.cookieFile?.trim() || auth.source === "cookieFile") {
+        await persistAuthPreference(auth);
+      }
       showToast(
         `Added ${requests.length} download${requests.length > 1 ? "s" : ""}${
           autoEncode ? ` with auto re-encode (${encodeConfig.videoCodec.toUpperCase()})` : ""
@@ -351,9 +391,17 @@ export function AddDownloadModal() {
               <select
                 className="sf-select"
                 value={auth.source}
-                onChange={(e) =>
-                  setAuth({ ...auth, source: e.target.value as AuthConfig["source"] })
-                }
+                onChange={(e) => {
+                  const nextSource = e.target.value as AuthConfig["source"];
+                  setAuth({
+                    ...auth,
+                    source: nextSource,
+                    cookieFile:
+                      nextSource === "cookieFile"
+                        ? auth.cookieFile || settings?.defaultAuth.cookieFile || null
+                        : auth.cookieFile,
+                  });
+                }}
               >
                 <option value="none">No Login (Public Video)</option>
                 <option value="webViewSession">
@@ -394,11 +442,16 @@ export function AddDownloadModal() {
                   <input
                     type="text"
                     className="sf-input flex-1"
-                    placeholder="Path to cookies.txt"
+                    placeholder="Path to cookies.txt (remembered automatically)"
                     value={auth.cookieFile ?? ""}
                     onChange={(e) =>
                       setAuth({ ...auth, cookieFile: e.target.value || null })
                     }
+                    onBlur={() => {
+                      if (auth.cookieFile?.trim()) {
+                        persistAuthPreference(auth);
+                      }
+                    }}
                   />
                   <button
                     type="button"

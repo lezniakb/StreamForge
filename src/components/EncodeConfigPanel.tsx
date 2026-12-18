@@ -80,6 +80,40 @@ const PRESETS: { name: string; patch: Partial<EncodeConfig> }[] = [
   },
 ];
 
+function isPatchActive(config: EncodeConfig, patch: Partial<EncodeConfig>): boolean {
+  return (Object.keys(patch) as (keyof EncodeConfig)[]).every(
+    (k) => config[k] === patch[k]
+  );
+}
+
+function isCustomPresetActive(config: EncodeConfig, preset: EncodeConfig): boolean {
+  const keys: (keyof EncodeConfig)[] = [
+    "container",
+    "videoCodec",
+    "hwAccel",
+    "rateControl",
+    "crf",
+    "videoBitrateKbps",
+    "preset",
+    "tenBit",
+    "resolution",
+    "customWidth",
+    "customHeight",
+    "fps",
+    "customFps",
+    "audioCodec",
+    "audioBitrateKbps",
+    "audioChannels",
+    "subtitleMode",
+    "externalSubtitlePath",
+    "preserveMetadata",
+    "faststart",
+    "deleteSourceAfter",
+    "extraArgs",
+  ];
+  return keys.every((k) => config[k] === preset[k]);
+}
+
 export function EncodeConfigPanel({ config, onChange, gpu, compact = false }: Props) {
   const { settings, updateSettings, showToast } = useAppStore();
   const [creatingPreset, setCreatingPreset] = useState(false);
@@ -87,6 +121,11 @@ export function EncodeConfigPanel({ config, onChange, gpu, compact = false }: Pr
   const [savingPreset, setSavingPreset] = useState(false);
 
   const customPresets = settings?.customEncodePresets ?? [];
+  const activeCustomId =
+    customPresets.find((cp) => isCustomPresetActive(config, cp.config))?.id ?? null;
+  const activeBuiltInName = activeCustomId
+    ? null
+    : PRESETS.find((p) => isPatchActive(config, p.patch))?.name ?? null;
 
   const patch = (partial: Partial<EncodeConfig>) =>
     onChange({ ...config, ...partial });
@@ -159,51 +198,69 @@ export function EncodeConfigPanel({ config, onChange, gpu, compact = false }: Pr
             <Sparkles className="w-3.5 h-3.5" />
             Presets:
           </span>
-          {PRESETS.map((p) => (
-            <button
-              key={p.name}
-              type="button"
-              onClick={() => patch(p.patch)}
-              className="text-[11.5px] px-2.5 py-1 rounded-md border transition-colors cursor-pointer hover:border-sky-400"
-              style={{
-                background: "var(--sf-surface)",
-                borderColor: "var(--sf-border-strong)",
-              }}
-            >
-              {p.name}
-            </button>
-          ))}
+          {PRESETS.map((p) => {
+            const active = activeBuiltInName === p.name;
+            return (
+              <button
+                key={p.name}
+                type="button"
+                onClick={() => patch(p.patch)}
+                className={`text-[11.5px] px-2.5 py-1 rounded-md border transition-all cursor-pointer inline-flex items-center gap-1 hover:border-sky-400 ${
+                  active ? "font-semibold" : "font-normal"
+                }`}
+                style={{
+                  background: active ? "var(--sf-accent-soft)" : "var(--sf-surface)",
+                  borderColor: active ? "var(--sf-accent)" : "var(--sf-border-strong)",
+                  color: active ? "var(--sf-accent)" : "var(--sf-text)",
+                  boxShadow: active ? "0 0 0 1px var(--sf-accent)" : undefined,
+                }}
+              >
+                {active && <Check className="w-3 h-3 shrink-0" />}
+                <span>{p.name}</span>
+              </button>
+            );
+          })}
 
-          {customPresets.map((cp) => (
-            <div
-              key={cp.id}
-              className="inline-flex items-center rounded-md border overflow-hidden transition-colors hover:border-sky-400"
-              style={{
-                background: "var(--sf-accent-soft)",
-                borderColor: "var(--sf-accent)",
-              }}
-            >
-              <button
-                type="button"
-                onClick={() => onChange({ ...cp.config })}
-                className="text-[11.5px] px-2.5 py-1 flex items-center gap-1 font-medium cursor-pointer"
-                style={{ color: "var(--sf-accent)" }}
-                title={`Apply custom preset "${cp.name}"`}
+          {customPresets.map((cp) => {
+            const active = activeCustomId === cp.id;
+            return (
+              <div
+                key={cp.id}
+                className="inline-flex items-center rounded-md border overflow-hidden transition-all hover:border-sky-400"
+                style={{
+                  background: active ? "var(--sf-accent-soft)" : "var(--sf-surface)",
+                  borderColor: active ? "var(--sf-accent)" : "var(--sf-border-strong)",
+                  boxShadow: active ? "0 0 0 1px var(--sf-accent)" : undefined,
+                }}
               >
-                <Star className="w-3 h-3" />
-                <span>{cp.name}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleDeleteCustomPreset(cp.id, cp.name)}
-                className="px-1.5 py-1 hover:bg-rose-500/20 hover:text-rose-400 cursor-pointer transition-colors"
-                style={{ color: "var(--sf-text-muted)" }}
-                title={`Delete preset "${cp.name}"`}
-              >
-                <X className="w-3 h-3" />
-              </button>
-            </div>
-          ))}
+                <button
+                  type="button"
+                  onClick={() => onChange({ ...cp.config })}
+                  className={`text-[11.5px] px-2.5 py-1 flex items-center gap-1 cursor-pointer ${
+                    active ? "font-semibold" : "font-medium"
+                  }`}
+                  style={{ color: active ? "var(--sf-accent)" : "var(--sf-text)" }}
+                  title={`Apply custom preset "${cp.name}"`}
+                >
+                  {active ? (
+                    <Check className="w-3 h-3 shrink-0" />
+                  ) : (
+                    <Star className="w-3 h-3 shrink-0 opacity-75" />
+                  )}
+                  <span>{cp.name}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDeleteCustomPreset(cp.id, cp.name)}
+                  className="px-1.5 py-1 hover:bg-rose-500/20 hover:text-rose-400 cursor-pointer transition-colors"
+                  style={{ color: "var(--sf-text-muted)" }}
+                  title={`Delete preset "${cp.name}"`}
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            );
+          })}
 
           {!creatingPreset && (
             <button
