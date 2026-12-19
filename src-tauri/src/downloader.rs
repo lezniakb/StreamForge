@@ -788,19 +788,11 @@ async fn run_download_task(app: AppHandle, state: Arc<AppState>, task_id: String
                 if let Some(parent) = ar_path.parent() {
                     extra_path_dirs.push(parent.to_path_buf());
                 }
-                let conns = settings.aria2c_connections.clamp(1, 16);
-                let mut ar_args = format!(
-                    "aria2c:-x {conns} -s {conns} -k 1M --file-allocation=none --summary-interval=1"
+                append_aria2c_downloader_args(
+                    &mut args,
+                    settings.aria2c_connections,
+                    settings.speed_limit_kbps,
                 );
-                if settings.speed_limit_kbps > 0 {
-                    ar_args.push_str(&format!(" --max-download-limit={}K", settings.speed_limit_kbps));
-                }
-                args.push("--downloader".to_string());
-                args.push("aria2c".to_string());
-                args.push("--downloader".to_string());
-                args.push("dash,m3u8,m3u8_native:native".to_string());
-                args.push("--downloader-args".to_string());
-                args.push(ar_args);
             }
         }
 
@@ -1046,7 +1038,7 @@ async fn run_download_task(app: AppHandle, state: Arc<AppState>, task_id: String
                         emit_queue_update(&app, &state).await;
                     }
 
-                    if trimmed.starts_with("ERROR:") {
+                    if trimmed.starts_with("ERROR:") || trimmed.contains(": error:") {
                         last_error_line = Some(trimmed.to_string());
                     }
 
@@ -1353,6 +1345,25 @@ pub async fn resume_all_downloads(app: &AppHandle, state: &AppState) {
     state.download_notify.notify_waiters();
 }
 
+/// Appends aria2c external downloader flags while keeping yt-dlp's native downloader
+/// for segmented streaming protocols (`dash` covers `http_dash_segments`; `m3u8` covers
+/// both `m3u8` and `m3u8_native` — `m3u8_native` is not a valid `--downloader` protocol key).
+fn append_aria2c_downloader_args(args: &mut Vec<String>, connections: u32, speed_limit_kbps: u64) {
+    let conns = connections.clamp(1, 16);
+    let mut ar_args = format!(
+        "aria2c:-x {conns} -s {conns} -k 1M --file-allocation=none --summary-interval=1"
+    );
+    if speed_limit_kbps > 0 {
+        ar_args.push_str(&format!(" --max-download-limit={}K", speed_limit_kbps));
+    }
+    args.push("--downloader".to_string());
+    args.push("aria2c".to_string());
+    args.push("--downloader".to_string());
+    args.push("dash,m3u8:native".to_string());
+    args.push("--downloader-args".to_string());
+    args.push(ar_args);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1412,6 +1423,23 @@ mod tests {
         assert_eq!(
             sanitize_title_for_ytdlp_template("YOASOBI「アイドル」 Official Music Video"),
             "YOASOBI「アイドル」 Official Music Video"
+        );
+    }
+
+    #[test]
+    fn builds_valid_aria2c_downloader_args() {
+        let mut args = Vec::new();
+        append_aria2c_downloader_args(&mut args, 16, 512);
+        assert_eq!(
+            args,
+            vec![
+                "--downloader",
+                "aria2c",
+                "--downloader",
+                "dash,m3u8:native",
+                "--downloader-args",
+                "aria2c:-x 16 -s 16 -k 1M --file-allocation=none --summary-interval=1 --max-download-limit=512K",
+            ]
         );
     }
 }
